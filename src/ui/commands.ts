@@ -20,6 +20,11 @@ export const AIRI_SLASH_COMMANDS: readonly AiriSlashCommand[] = [
     argumentHint: "[name]",
   },
   { name: "session", description: "Show current session information and statistics" },
+  {
+    name: "tts",
+    description: "Toggle Qwen3-TTS voice output or set persona voice",
+    argumentHint: "[on|off|stop|voice <name>]",
+  },
   { name: "compact", description: "Compact the current context" },
   { name: "abort", description: "Abort the active run" },
   { name: "clear", description: "Clear the transcript view" },

@@ -52,6 +52,8 @@ import type {
   SessionMessage,
 } from "../engine/events.ts";
 import type { SessionSummary } from "../engine/runtime.ts";
+import type { AiriSttClient, VoiceInputState } from "../engine/stt.ts";
+import type { AiriTtsClient } from "../engine/tts.ts";
 
 export interface AiriController {
   readonly sessionId: string;
@@ -81,6 +83,8 @@ export interface CreateAiriViewOptions {
   onAbort: () => void;
   onNewSession: () => void;
   onResumeSession: (sessionPath: string) => void;
+  onToggleVoice?: () => void;
+  getVoiceState?: () => VoiceInputState;
 }
 
 type MarkdownRenderer = ReturnType<typeof createMarkdown>;
@@ -532,7 +536,7 @@ export function createAiriView(options: CreateAiriViewOptions): {
   view: (frame: Frame) => void;
   keys: (key: Key, frame: Frame) => boolean;
 } {
-  const { state, onSubmit, onAbort, onNewSession, onResumeSession } = options;
+  const { state, onSubmit, onAbort, onNewSession, onResumeSession, onToggleVoice, getVoiceState } = options;
   let markdown: ReturnType<typeof createMarkdown> | null = null;
   /** Where the transcript was drawn last frame, for turning mouse cells into rows. */
   let layout: TranscriptLayout | null = null;
@@ -765,9 +769,14 @@ export function createAiriView(options: CreateAiriViewOptions): {
         id: "airi-composer",
         label: "Prompt",
         value: state.draft,
-        placeholder: isIdle
-          ? `Ask ${PRODUCT_NAME} ...`
-          : "Type to steer (Enter) or queue follow-up (Alt+Enter)...",
+        placeholder:
+          getVoiceState?.() === "recording"
+            ? "● Recording... Press Ctrl+R to stop"
+            : getVoiceState?.() === "transcribing"
+              ? "Transcribing speech..."
+              : isIdle
+                ? `Ask ${PRODUCT_NAME} ...`
+                : "Type to steer (Enter) or queue follow-up (Alt+Enter)...",
         onValueChange: (value: string) => {
           state.draft = value;
           state.commandMenuIndex = 0;
@@ -980,11 +989,16 @@ export function createAiriView(options: CreateAiriViewOptions): {
     }
 
     // 5. Minimal 1-row footer: hints (left), live metrics while streaming (center), repo (right)
-    const hints = commandMenuVisible
-      ? "↑↓ select   enter complete   esc close"
-      : isIdle
-        ? "enter send   ctrl+o details   ctrl+n new   ctrl+c quit"
-        : "enter steer   alt+enter follow-up   esc abort";
+    const voiceState = getVoiceState?.() ?? "idle";
+    const hints = voiceState === "recording"
+      ? "● recording   ctrl+r stop & transcribe   esc cancel"
+      : voiceState === "transcribing"
+        ? "transcribing audio..."
+        : commandMenuVisible
+          ? "↑↓ select   enter complete   esc close"
+          : isIdle
+            ? "enter send   ctrl+r mic   ctrl+o details   ctrl+n new   ctrl+c quit"
+            : "enter steer   alt+enter follow-up   ctrl+r mic   esc abort";
     text(
       frame,
       footerRect.x,
@@ -1115,6 +1129,10 @@ export function createAiriView(options: CreateAiriViewOptions): {
     }
 
     if (matchesShortcut(key, "escape")) {
+      if (getVoiceState?.() === "recording") {
+        onAbort();
+        return true;
+      }
       if (state.phase !== "idle") {
         state.phase = "aborting";
         state.statusDetail = "Aborting...";
@@ -1144,6 +1162,14 @@ export function createAiriView(options: CreateAiriViewOptions): {
       return false;
     }
 
+    if (matchesShortcut(key, "ctrl+r")) {
+      if (onToggleVoice) {
+        onToggleVoice();
+        return true;
+      }
+      return false;
+    }
+
     if (matchesShortcut(key, "ctrl+n")) {
       onNewSession();
       return true;
@@ -1160,13 +1186,15 @@ export interface StartAiriTuiOptions {
   repoLabel?: string;
   initialPrompt?: string;
   enableAgentMcp?: boolean;
+  tts?: AiriTtsClient;
+  stt?: AiriSttClient;
 }
 
 /**
  * Launches the interactive Airi terminal application using tui's runApp().
  */
 export function startAiriTui(options: StartAiriTuiOptions): void {
-  const { controller, repoLabel, initialPrompt, enableAgentMcp } = options;
+  const { controller, repoLabel, initialPrompt, enableAgentMcp, tts, stt } = options;
 
   const state = createInitialUiState({
     sessionId: controller.sessionId,
@@ -1182,6 +1210,10 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
   }
 
   let redrawApp: () => void = () => {};
+  tts?.setNoticeHandler((message, isError) => {
+    appendSystemNotice(state, message, isError);
+    redrawApp();
+  });
   let stopApp: () => void = () => {};
 
   const resetForActiveSession = (): void => {
@@ -1262,6 +1294,8 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     switch (command.name) {
       case "quit":
       case "exit": {
+        tts?.stop();
+        stt?.stop();
         controller.dispose();
         stopApp();
         process.exit(0);
@@ -1270,7 +1304,7 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
       case "help": {
         appendSystemNotice(
           state,
-          `${formatSlashCommandsHelp()}\n\nKeys: Enter (send/steer), Alt+Enter (follow-up), Ctrl+O (toggle tools/thoughts), Esc (abort), Ctrl+N (new session).`,
+          `${formatSlashCommandsHelp()}\n\nKeys: Enter (send/steer), Alt+Enter (follow-up), Ctrl+R (start/stop mic), Ctrl+O (toggle tools/thoughts), Esc (abort), Ctrl+N (new session).`,
         );
         redrawApp();
         return true;
@@ -1285,8 +1319,56 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
       }
 
       case "abort": {
+        tts?.stop();
+        stt?.stop();
         await controller.abort();
         appendSystemNotice(state, "Active run aborted.");
+        redrawApp();
+        return true;
+      }
+
+      case "tts": {
+        if (!tts) {
+          appendSystemNotice(state, "TTS client is not configured.", true);
+          redrawApp();
+          return true;
+        }
+        const sub = command.args.trim();
+        const lower = sub.toLowerCase();
+        if (!sub) {
+          tts.enabled = !tts.enabled;
+          if (!tts.enabled) tts.stop();
+          appendSystemNotice(
+            state,
+            tts.enabled
+              ? `TTS enabled (voice: ${tts.voice} @ ${tts.endpoint}).`
+              : "TTS disabled.",
+          );
+        } else if (lower === "on") {
+          tts.enabled = true;
+          appendSystemNotice(state, `TTS enabled (voice: ${tts.voice} @ ${tts.endpoint}).`);
+        } else if (lower === "off") {
+          tts.enabled = false;
+          tts.stop();
+          appendSystemNotice(state, "TTS disabled.");
+        } else if (lower === "stop") {
+          tts.stop();
+          appendSystemNotice(state, "TTS playback stopped.");
+        } else if (lower.startsWith("voice ")) {
+          const nextVoice = sub.slice(6).trim();
+          if (!nextVoice) {
+            appendSystemNotice(state, "Usage: /tts voice <name>", true);
+          } else {
+            tts.voice = nextVoice;
+            tts.enabled = true;
+            appendSystemNotice(state, `TTS voice set to "${tts.voice}" and enabled.`);
+          }
+        } else {
+          appendSystemNotice(
+            state,
+            `TTS: ${tts.enabled ? "on" : "off"} · voice: ${tts.voice} · ${tts.endpoint}. Usage: /tts [on|off|stop|voice <name>]`,
+          );
+        }
         redrawApp();
         return true;
       }
@@ -1399,7 +1481,58 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     })();
   };
 
+  const handleToggleVoice = (): void => {
+    if (!stt) {
+      appendSystemNotice(state, "Speech-to-text client is not configured.", true);
+      redrawApp();
+      return;
+    }
+
+    if (stt.state === "transcribing") {
+      return;
+    }
+
+    if (stt.state === "recording") {
+      void (async () => {
+        try {
+          const transcript = await stt.stopAndTranscribe();
+          if (transcript) {
+            const existing = state.draft.trimEnd();
+            state.draft = existing ? `${existing} ${transcript}` : transcript;
+            state.commandMenuDismissed = false;
+            state.commandMenuIndex = 0;
+          } else {
+            appendSystemNotice(state, "No speech detected.");
+          }
+        } catch (err) {
+          appendSystemNotice(state, formatAiriError(err), true);
+        }
+        redrawApp();
+      })();
+      redrawApp();
+      return;
+    }
+
+    // Idle -> start recording (stop any TTS playback first so mic doesn't capture Airi).
+    tts?.stop();
+    void (async () => {
+      try {
+        await stt.startRecording();
+      } catch (err) {
+        appendSystemNotice(state, formatAiriError(err), true);
+      }
+      redrawApp();
+    })();
+  };
+
   const handleAbort = (): void => {
+    tts?.stop();
+    if (stt?.state === "recording") {
+      stt.stop();
+      appendSystemNotice(state, "Voice recording cancelled.");
+      redrawApp();
+      return;
+    }
     void controller.abort().catch((err) => {
       appendSystemNotice(state, formatAiriError(err), true);
       redrawApp();
@@ -1408,6 +1541,7 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
 
   const unsubscribe = controller.subscribe((event: AiriSessionEvent) => {
     applySessionEvent(state, event);
+    tts?.handleSessionEvent(event);
     redrawApp();
   });
 
@@ -1421,6 +1555,8 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     onResumeSession: (sessionPath: string) => {
       void resumeSession(sessionPath);
     },
+    onToggleVoice: handleToggleVoice,
+    getVoiceState: () => stt?.state ?? "idle",
   });
 
   const app = runApp({
@@ -1447,6 +1583,8 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
   };
 
   const cleanup = () => {
+    tts?.stop();
+    stt?.stop();
     unsubscribe();
     controller.dispose();
   };

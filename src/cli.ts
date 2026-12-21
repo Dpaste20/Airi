@@ -8,6 +8,8 @@ import {
   PRODUCT_VERSION,
 } from "./engine/branding.ts";
 import { AiriRuntime } from "./engine/runtime.ts";
+import { AiriSttClient } from "./engine/stt.ts";
+import { AiriTtsClient } from "./engine/tts.ts";
 import { startAiriTui } from "./ui/app.ts";
 import { pickSessionInteractive, startBootSpinner } from "./ui/prompts.ts";
 
@@ -28,6 +30,14 @@ interface CliArgs {
   enableCodemode: boolean;
   enableMcp: boolean;
   enableAgentMcp: boolean;
+  enableTts?: boolean;
+  ttsUrl?: string;
+  ttsModel?: string;
+  ttsVoice?: string;
+  ttsLanguage?: string;
+  sttUrl?: string;
+  sttModel?: string;
+  sttLanguage?: string;
   prompt?: string;
 }
 
@@ -77,6 +87,52 @@ function parseCliArgs(argv: string[]): CliArgs {
       result.enableMcp = true;
     } else if (arg === "--agent-mcp") {
       result.enableAgentMcp = true;
+    } else if (arg === "--tts") {
+      result.enableTts = true;
+    } else if (arg === "--no-tts") {
+      result.enableTts = false;
+    } else if (arg === "--tts-url") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing URL after --tts-url");
+      }
+      result.ttsUrl = next;
+    } else if (arg === "--tts-model") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing model name after --tts-model");
+      }
+      result.ttsModel = next;
+    } else if (arg === "--tts-language") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing language code after --tts-language");
+      }
+      result.ttsLanguage = next;
+    } else if (arg === "--stt-url") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing URL after --stt-url");
+      }
+      result.sttUrl = next;
+    } else if (arg === "--stt-model") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing model name after --stt-model");
+      }
+      result.sttModel = next;
+    } else if (arg === "--stt-language") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing language code after --stt-language");
+      }
+      result.sttLanguage = next;
+    } else if (arg === "--tts-voice") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing voice name after --tts-voice");
+      }
+      result.ttsVoice = next;
     } else if (arg === "--session") {
       const next = argv[++i];
       if (!next) {
@@ -167,11 +223,27 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const tts = new AiriTtsClient({
+    ...(args.enableTts !== undefined ? { enabled: args.enableTts } : {}),
+    ...(args.ttsUrl ? { baseUrl: args.ttsUrl } : {}),
+    ...(args.ttsModel ? { model: args.ttsModel } : {}),
+    ...(args.ttsVoice ? { voice: args.ttsVoice } : {}),
+    ...(args.ttsLanguage ? { language: args.ttsLanguage } : {}),
+  });
+
+  const stt = new AiriSttClient({
+    ...(args.sttUrl ? { baseUrl: args.sttUrl } : {}),
+    ...(args.sttModel ? { model: args.sttModel } : {}),
+    ...(args.sttLanguage ? { language: args.sttLanguage } : {}),
+  });
+
   startAiriTui({
     controller: finalRuntime,
     repoLabel: detectRepoLabel(args.cwd),
     initialPrompt: args.prompt,
     enableAgentMcp: args.enableAgentMcp,
+    tts,
+    stt,
   });
 }
 
