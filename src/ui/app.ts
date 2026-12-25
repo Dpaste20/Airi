@@ -1461,6 +1461,9 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
         const handled = await handleSlashCommand(value);
         if (handled) return;
       }
+      if (mode === "steer") {
+        tts?.stop();
+      }
       try {
         const outcome = await controller.submit(value, mode);
         if (outcome === "queued") {

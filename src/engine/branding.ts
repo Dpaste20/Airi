@@ -70,7 +70,7 @@ Usage:
   ${BINARY_NAME} [options] [prompt]
 
 Options:
-  -n, --new              Start a fresh session instead of continuing the latest one
+  -n, --new              Start a fresh session (default behavior)
   -s, --sessions         Interactively pick an existing session for this workspace
   --session <path>       Open a specific session JSONL file
   --cwd <dir>            Target workspace directory (default: current directory)

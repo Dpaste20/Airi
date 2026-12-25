@@ -59,7 +59,7 @@ function parseCliArgs(argv: string[]): CliArgs {
   const result: CliArgs = {
     help: false,
     version: false,
-    newSession: false,
+    newSession: true,
     pickSessions: false,
     cwd: process.cwd(),
     enableCodemode: true,

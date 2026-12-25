@@ -21,7 +21,7 @@ import { builtinAiriTools } from "./tools/index.ts";
 
 export interface AiriRuntimeOptions {
   cwd?: string;
-  /** Start a brand-new session instead of continuing the most recent one. */
+  /** Start a brand-new session (default: true). Set to false to continue the most recent one. */
   newSession?: boolean;
   /** Open a specific persisted session file path. */
   sessionFile?: string;
@@ -148,10 +148,10 @@ export class AiriRuntime {
       sessionManager = SessionManager.inMemory();
     } else if (this.options.sessionFile) {
       sessionManager = SessionManager.open(this.options.sessionFile, sessionDir);
-    } else if (this.options.newSession) {
-      sessionManager = SessionManager.create(this.cwd, sessionDir);
-    } else {
+    } else if (this.options.newSession === false) {
       sessionManager = SessionManager.continueRecent(this.cwd, sessionDir);
+    } else {
+      sessionManager = SessionManager.create(this.cwd, sessionDir);
     }
 
     await this.attachSession(sessionManager);
