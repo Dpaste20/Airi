@@ -76,7 +76,8 @@ Options:
   --cwd <dir>            Target workspace directory (default: current directory)
   --codemode             Enable codemode and tool_search extensions (default: on)
   --no-codemode          Disable codemode and tool_search extensions
-  --mcp                  Enable MCP server extension (~/.airi/agent/mcp.json)
+  --mcp                  Enable MCP server extension (~/.airi/agent/mcp.json) (default: on)
+  --no-mcp               Disable MCP server extension
   --agent-mcp            Expose Airi's TUI over MCP (tui/agent)
   --tts                  Enable local TTS voice output (default: on via spd-say)
   --no-tts               Disable TTS voice output

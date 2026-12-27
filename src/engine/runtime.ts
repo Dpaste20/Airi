@@ -29,7 +29,7 @@ export interface AiriRuntimeOptions {
   inMemory?: boolean;
   /** Enable codemode + tool_search built-in extensions (default: true). */
   enableCodemode?: boolean;
-  /** Enable opt-in MCP server extension (loads ~/.airi/agent/mcp.json). */
+  /** Enable MCP server extension (loads ~/.airi/agent/mcp.json, default: true). */
   enableMcp?: boolean;
   /** Explicit tool exclusions passed to createAgentSession. */
   excludeTools?: string[];
@@ -52,7 +52,7 @@ export interface SessionSummary {
  * - Forces Airi-owned agentDir & sessionDir (~/.airi/agent)
  * - Injects Airi's system prompt via DefaultResourceLoader
  * - Registers Airi's built-in tools (src/engine/tools/)
- * - Enables Pi codemode + tool_search by default (and MCP via --mcp)
+ * - Enables Pi codemode + tool_search + MCP by default (disable with --no-codemode / --no-mcp)
  * - Rebinds UI event subscriptions whenever a session is replaced
  */
 export class AiriRuntime {
@@ -277,7 +277,7 @@ export class AiriRuntime {
         createToolSearchExtension(),
       );
     }
-    if (this.options.enableMcp) {
+    if (this.options.enableMcp !== false) {
       extensionFactories.push(createMcpExtension());
     }
 

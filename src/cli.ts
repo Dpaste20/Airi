@@ -63,7 +63,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     pickSessions: false,
     cwd: process.cwd(),
     enableCodemode: true,
-    enableMcp: false,
+    enableMcp: true,
     enableAgentMcp: false,
   };
 
@@ -85,6 +85,8 @@ function parseCliArgs(argv: string[]): CliArgs {
       result.enableCodemode = false;
     } else if (arg === "--mcp") {
       result.enableMcp = true;
+    } else if (arg === "--no-mcp") {
+      result.enableMcp = false;
     } else if (arg === "--agent-mcp") {
       result.enableAgentMcp = true;
     } else if (arg === "--tts") {
