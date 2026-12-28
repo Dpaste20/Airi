@@ -45,9 +45,18 @@ import {
 } from "./commands.ts";
 import { airiSurfaces, airiTheme } from "./theme.ts";
 import { copyToSystemClipboard } from "./clipboard.ts";
+import {
+  formatImageBadge,
+  formatImageSize,
+  loadImageFromFile,
+  readClipboardImage,
+  toImageContentBlock,
+} from "../engine/images.ts";
 import type {
   AiriSessionEvent,
   AiriSessionStats,
+  ImageAttachment,
+  ImageContentBlock,
   SessionEventListener,
   SessionMessage,
 } from "../engine/events.ts";
@@ -62,11 +71,16 @@ export interface AiriController {
   readonly history: SessionMessage[];
   readonly modelLabel: string;
   readonly thinkingLevel: string;
+  readonly supportsImages: boolean;
   readonly cwd: string;
   readonly isStreaming: boolean;
   readonly fallbackNotice: string | null;
   subscribe(listener: SessionEventListener): () => void;
-  submit(input: string, queueMode: "steer" | "followUp"): Promise<"prompted" | "queued" | "handled">;
+  submit(
+    input: string,
+    queueMode: "steer" | "followUp",
+    images?: ImageContentBlock[],
+  ): Promise<"prompted" | "queued" | "handled">;
   abort(): Promise<void>;
   compact(): Promise<void>;
   newSession(): Promise<void>;
@@ -79,12 +93,13 @@ export interface AiriController {
 
 export interface CreateAiriViewOptions {
   state: AiriUiState;
-  onSubmit: (value: string, mode: "steer" | "followUp") => void;
+  onSubmit: (value: string, mode: "steer" | "followUp", images?: ImageAttachment[]) => void;
   onAbort: () => void;
   onNewSession: () => void;
   onResumeSession: (sessionPath: string) => void;
   onToggleVoice?: () => void;
   getVoiceState?: () => VoiceInputState;
+  onPasteImage?: () => void;
 }
 
 type MarkdownRenderer = ReturnType<typeof createMarkdown>;
@@ -167,7 +182,13 @@ function buildTranscriptRows(
     }
 
     if (entry.role === "user") {
-      const wrapped = entry.text
+      const displayText =
+        entry.imageCount && entry.imageCount > 0
+          ? entry.text
+            ? `${formatImageBadge(entry.imageCount)} ${entry.text}`
+            : formatImageBadge(entry.imageCount)
+          : entry.text;
+      const wrapped = displayText
         .split(/\r?\n/)
         .flatMap((line) => (line.length > 0 ? wrap(line, contentWidth) : [""]));
       rows.push({ kind: "user-pad" });
@@ -536,7 +557,16 @@ export function createAiriView(options: CreateAiriViewOptions): {
   view: (frame: Frame) => void;
   keys: (key: Key, frame: Frame) => boolean;
 } {
-  const { state, onSubmit, onAbort, onNewSession, onResumeSession, onToggleVoice, getVoiceState } = options;
+  const {
+    state,
+    onSubmit,
+    onAbort,
+    onNewSession,
+    onResumeSession,
+    onToggleVoice,
+    getVoiceState,
+    onPasteImage,
+  } = options;
   let markdown: ReturnType<typeof createMarkdown> | null = null;
   /** Where the transcript was drawn last frame, for turning mouse cells into rows. */
   let layout: TranscriptLayout | null = null;
@@ -709,6 +739,8 @@ export function createAiriView(options: CreateAiriViewOptions): {
 
     const hasQueue = state.steeringQueue.length > 0 || state.followUpQueue.length > 0;
     const queueRows = hasQueue ? 1 : 0;
+    const hasAttachments = state.pendingImages.length > 0;
+    const attachmentRows = hasAttachments ? 1 : 0;
 
     // Grow the composer vertically: 1 top pad + 1..5 input rows + 1 gap + 1 meta row + 1 bottom pad
     const inputCols = Math.max(12, contentRect.columns - TRANSCRIPT_INDENT - 2);
@@ -721,12 +753,13 @@ export function createAiriView(options: CreateAiriViewOptions): {
     const composerRows = composerInnerRows + 4;
 
     // Layout: Transcript (flex), Gap (1), Queue (0|1), Command palette (0..9),
-    // Composer (5..9), Gap (1), Footer (1)
+    // Attachments (0|1), Composer (5..9), Gap (1), Footer (1)
     const [
       transcriptRect,
       _midGap,
       queueRect,
       commandRect,
+      attachmentsRect,
       composerRect,
       _bottomGap,
       footerRect,
@@ -735,6 +768,7 @@ export function createAiriView(options: CreateAiriViewOptions): {
       1,
       queueRows,
       commandRows,
+      attachmentRows,
       composerRows,
       1,
       1,
@@ -774,9 +808,11 @@ export function createAiriView(options: CreateAiriViewOptions): {
             ? "● Recording... Press Ctrl+R to stop"
             : getVoiceState?.() === "transcribing"
               ? "Transcribing speech..."
-              : isIdle
-                ? `Ask ${PRODUCT_NAME} ...`
-                : "Type to steer (Enter) or queue follow-up (Alt+Enter)...",
+              : hasAttachments
+                ? "Add a prompt for the image(s), or press Enter to send..."
+                : isIdle
+                  ? `Ask ${PRODUCT_NAME} ...`
+                  : "Type to steer (Enter) or queue follow-up (Alt+Enter)...",
         onValueChange: (value: string) => {
           state.draft = value;
           state.commandMenuIndex = 0;
@@ -804,8 +840,11 @@ export function createAiriView(options: CreateAiriViewOptions): {
           state.draft = "";
           state.commandMenuDismissed = false;
           state.commandMenuIndex = 0;
-          if (trimmed) {
+          if (trimmed.startsWith("/")) {
             onSubmit(trimmed, state.queueMode);
+          } else if (trimmed || state.pendingImages.length > 0) {
+            const attached = state.pendingImages.splice(0, state.pendingImages.length);
+            onSubmit(trimmed, state.queueMode, attached.length > 0 ? attached : undefined);
           }
           frame.redraw();
         },
@@ -913,6 +952,38 @@ export function createAiriView(options: CreateAiriViewOptions): {
       );
     }
 
+    // 3b. Staged image attachments strip docked on top of the composer card
+    if (hasAttachments && attachmentsRect.rows > 0) {
+      paint(frame, attachmentsRect, composerBg);
+      text(frame, attachmentsRect.x, attachmentsRect.y, "┃", composerBarStyle, {
+        x: attachmentsRect.x,
+        y: attachmentsRect.y,
+        columns: 1,
+        rows: 1,
+      });
+      const chipLabels = state.pendingImages.map(
+        (img) => `▣ ${img.name} (${formatImageSize(img.sizeBytes)})`,
+      );
+      const clearHint = "/image clear";
+      const availCols = Math.max(1, attachmentsRect.columns - TRANSCRIPT_INDENT - 2);
+      const showClearHint = availCols >= clearHint.length + 18;
+      const chipMaxCols = showClearHint
+        ? Math.max(8, availCols - clearHint.length - 3)
+        : availCols;
+      text(
+        frame,
+        attachmentsRect.x + TRANSCRIPT_INDENT,
+        attachmentsRect.y,
+        truncate(chipLabels.join("  ·  "), chipMaxCols),
+        { ...airiSurfaces.composerAgent, bg: metaBg },
+        attachmentsRect,
+      );
+      if (showClearHint) {
+        const hintX = attachmentsRect.x + attachmentsRect.columns - clearHint.length - 2;
+        text(frame, hintX, attachmentsRect.y, clearHint, sepStyle, attachmentsRect);
+      }
+    }
+
     // 4. Slash-command palette directly above the composer
     if (commandMenuVisible && commandRect.rows > 0) {
       paint(frame, commandRect, airiSurfaces.commandMenu);
@@ -997,8 +1068,8 @@ export function createAiriView(options: CreateAiriViewOptions): {
         : commandMenuVisible
           ? "↑↓ select   enter complete   esc close"
           : isIdle
-            ? "enter send   ctrl+r mic   ctrl+o details   ctrl+n new   ctrl+c quit"
-            : "enter steer   alt+enter follow-up   ctrl+r mic   esc abort";
+            ? "enter send   ctrl+v img   ctrl+r mic   ctrl+o details   ctrl+n new   ctrl+c quit"
+            : "enter steer   alt+enter follow-up   ctrl+v img   ctrl+r mic   esc abort";
     text(
       frame,
       footerRect.x,
@@ -1154,9 +1225,23 @@ export function createAiriView(options: CreateAiriViewOptions): {
 
     if (matchesShortcut(key, "alt+enter")) {
       const trimmed = state.draft.trim();
-      if (trimmed) {
+      if (trimmed.startsWith("/")) {
         state.draft = "";
         onSubmit(trimmed, "followUp");
+        return true;
+      }
+      if (trimmed || state.pendingImages.length > 0) {
+        const attached = state.pendingImages.splice(0, state.pendingImages.length);
+        state.draft = "";
+        onSubmit(trimmed, "followUp", attached.length > 0 ? attached : undefined);
+        return true;
+      }
+      return false;
+    }
+
+    if (matchesShortcut(key, "ctrl+v")) {
+      if (onPasteImage) {
+        onPasteImage();
         return true;
       }
       return false;
@@ -1185,6 +1270,7 @@ export interface StartAiriTuiOptions {
   controller: AiriController;
   repoLabel?: string;
   initialPrompt?: string;
+  initialImages?: ImageAttachment[];
   enableAgentMcp?: boolean;
   tts?: AiriTtsClient;
   stt?: AiriSttClient;
@@ -1194,7 +1280,7 @@ export interface StartAiriTuiOptions {
  * Launches the interactive Airi terminal application using tui's runApp().
  */
 export function startAiriTui(options: StartAiriTuiOptions): void {
-  const { controller, repoLabel, initialPrompt, enableAgentMcp, tts, stt } = options;
+  const { controller, repoLabel, initialPrompt, initialImages, enableAgentMcp, tts, stt } = options;
 
   const state = createInitialUiState({
     sessionId: controller.sessionId,
@@ -1287,6 +1373,48 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     redrawApp();
   };
 
+  let warnedNoImageSupport = false;
+  const warnIfNoImageSupport = (): void => {
+    if (controller.supportsImages || warnedNoImageSupport) return;
+    warnedNoImageSupport = true;
+    appendSystemNotice(
+      state,
+      `Active model "${controller.modelLabel}" does not declare image input. Add "input": ["text", "image"] in ~/.airi/agent/models.json to send images to it.`,
+      true,
+    );
+  };
+
+  const attachImage = (attachment: ImageAttachment): void => {
+    state.pendingImages.push(attachment);
+    state.revision++;
+    appendSystemNotice(
+      state,
+      `Attached image: ${attachment.name} (${formatImageSize(attachment.sizeBytes)}, ${attachment.mimeType}). Press Enter to send or /image clear to remove.`,
+    );
+    warnIfNoImageSupport();
+    redrawApp();
+  };
+
+  const handlePasteImage = (): void => {
+    void (async () => {
+      try {
+        const attachment = await readClipboardImage(controller.cwd);
+        if (!attachment) {
+          appendSystemNotice(
+            state,
+            "No image found in clipboard. Use /image <path> to attach a file.",
+          );
+          redrawApp();
+          return;
+        }
+        attachImage(attachment);
+      } catch (err) {
+        appendSystemNotice(state, formatAiriError(err), true);
+        redrawApp();
+      }
+    })();
+  };
+
   const handleSlashCommand = async (raw: string): Promise<boolean> => {
     const command = parseSlashCommand(raw);
     if (!command) return false;
@@ -1324,6 +1452,36 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
         await controller.abort();
         appendSystemNotice(state, "Active run aborted.");
         redrawApp();
+        return true;
+      }
+
+      case "image": {
+        const arg = command.args.trim();
+        const lower = arg.toLowerCase();
+        if (!arg || lower === "paste") {
+          handlePasteImage();
+          return true;
+        }
+        if (lower === "clear") {
+          const count = state.pendingImages.length;
+          state.pendingImages = [];
+          state.revision++;
+          appendSystemNotice(
+            state,
+            count > 0
+              ? `Cleared ${count} attached ${count === 1 ? "image" : "images"}.`
+              : "No images attached.",
+          );
+          redrawApp();
+          return true;
+        }
+        try {
+          const attachment = await loadImageFromFile(arg, controller.cwd);
+          attachImage(attachment);
+        } catch (err) {
+          appendSystemNotice(state, formatAiriError(err), true);
+          redrawApp();
+        }
         return true;
       }
 
@@ -1455,23 +1613,33 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     }
   };
 
-  const handleSubmit = (value: string, mode: "steer" | "followUp"): void => {
+  const handleSubmit = (
+    value: string,
+    mode: "steer" | "followUp",
+    images?: ImageAttachment[],
+  ): void => {
     void (async () => {
-      if (value.startsWith("/")) {
+      if (value.startsWith("/") && (!images || images.length === 0)) {
         const handled = await handleSlashCommand(value);
         if (handled) return;
       }
       if (mode === "steer") {
         tts?.stop();
       }
+      const imageBlocks =
+        images && images.length > 0 ? images.map(toImageContentBlock) : undefined;
+      if (imageBlocks) {
+        warnIfNoImageSupport();
+      }
       try {
-        const outcome = await controller.submit(value, mode);
+        const outcome = await controller.submit(value, mode, imageBlocks);
         if (outcome === "queued") {
+          const badge = imageBlocks ? `${formatImageBadge(imageBlocks.length)} ` : "";
           appendSystemNotice(
             state,
             mode === "followUp"
-              ? `Queued follow-up: "${value}"`
-              : `Queued steering message: "${value}"`,
+              ? `Queued follow-up: ${badge}${value ? `"${value}"` : "(image)"}`
+              : `Queued steering message: ${badge}${value ? `"${value}"` : "(image)"}`,
           );
           redrawApp();
         }
@@ -1560,6 +1728,7 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     },
     onToggleVoice: handleToggleVoice,
     getVoiceState: () => stt?.state ?? "idle",
+    onPasteImage: handlePasteImage,
   });
 
   const app = runApp({
@@ -1601,7 +1770,20 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
     process.exit(0);
   });
 
-  if (initialPrompt?.trim()) {
-    handleSubmit(initialPrompt.trim(), "steer");
+  if (initialPrompt?.trim() || (initialImages && initialImages.length > 0)) {
+    if (initialPrompt?.trim()) {
+      handleSubmit(initialPrompt.trim(), "steer", initialImages);
+    } else if (initialImages && initialImages.length > 0) {
+      for (const img of initialImages) {
+        state.pendingImages.push(img);
+      }
+      state.revision++;
+      appendSystemNotice(
+        state,
+        `Attached ${initialImages.length} ${initialImages.length === 1 ? "image" : "images"}. Type a prompt or press Enter to send.`,
+      );
+      warnIfNoImageSupport();
+      redrawApp();
+    }
   }
 }

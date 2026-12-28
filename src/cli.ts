@@ -7,6 +7,8 @@ import {
   PRODUCT_NAME,
   PRODUCT_VERSION,
 } from "./engine/branding.ts";
+import type { ImageAttachment } from "./engine/events.ts";
+import { loadImageFromFile } from "./engine/images.ts";
 import { AiriRuntime } from "./engine/runtime.ts";
 import { AiriSttClient } from "./engine/stt.ts";
 import { AiriTtsClient } from "./engine/tts.ts";
@@ -38,6 +40,7 @@ interface CliArgs {
   sttUrl?: string;
   sttModel?: string;
   sttLanguage?: string;
+  imagePaths: string[];
   prompt?: string;
 }
 
@@ -65,6 +68,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     enableCodemode: true,
     enableMcp: true,
     enableAgentMcp: false,
+    imagePaths: [],
   };
 
   const positional: string[] = [];
@@ -129,6 +133,12 @@ function parseCliArgs(argv: string[]): CliArgs {
         throw new Error("Missing language code after --stt-language");
       }
       result.sttLanguage = next;
+    } else if (arg === "-i" || arg === "--image") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error(`Missing path after ${arg}`);
+      }
+      result.imagePaths.push(next);
     } else if (arg === "--tts-voice") {
       const next = argv[++i];
       if (!next) {
@@ -178,6 +188,16 @@ async function main(): Promise<void> {
   if (args.version) {
     process.stdout.write(`${PRODUCT_NAME} v${PRODUCT_VERSION}\n`);
     process.exit(0);
+  }
+
+  const initialImages: ImageAttachment[] = [];
+  for (const imagePath of args.imagePaths) {
+    try {
+      initialImages.push(await loadImageFromFile(imagePath, args.cwd));
+    } catch (err) {
+      process.stderr.write(`${PRODUCT_NAME}: ${formatAiriError(err)}\n`);
+      process.exit(1);
+    }
   }
 
   let selectedSessionFile = args.sessionFile;
@@ -243,6 +263,7 @@ async function main(): Promise<void> {
     controller: finalRuntime,
     repoLabel: detectRepoLabel(args.cwd),
     initialPrompt: args.prompt,
+    initialImages,
     enableAgentMcp: args.enableAgentMcp,
     tts,
     stt,

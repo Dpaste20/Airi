@@ -1,5 +1,7 @@
+import { formatImageBadge } from "../engine/images.ts";
 import type {
   AiriSessionEvent,
+  ImageAttachment,
   MessageContentBlock,
   SessionMessage,
   TokenUsage,
@@ -16,6 +18,7 @@ export interface TranscriptEntry {
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
+  imageCount?: number;
   thinking?: string;
   tools?: ToolRunItem[];
   streaming?: boolean;
@@ -68,6 +71,8 @@ export interface AiriUiState {
   commandMenuIndex: number;
   /** Whether Escape hid the palette for the current draft. */
   commandMenuDismissed: boolean;
+  /** Staged images attached to the next outgoing prompt. */
+  pendingImages: ImageAttachment[];
   /** Open session picker, or null when /resume is closed. */
   sessionPicker: SessionPickerState | null;
   /** Monotonic counter incremented when streaming text/tool buffers change. */
@@ -104,6 +109,7 @@ export function createInitialUiState(meta: {
     detailsExpanded: false,
     commandMenuIndex: 0,
     commandMenuDismissed: false,
+    pendingImages: [],
     sessionPicker: null,
     revision: 0,
   };
@@ -138,6 +144,7 @@ export function resetUiStateForSession(
   state.detailsExpanded = false;
   state.commandMenuIndex = 0;
   state.commandMenuDismissed = false;
+  state.pendingImages = [];
   state.sessionPicker = null;
   state.revision++;
 }
@@ -155,22 +162,27 @@ export function loadSessionHistory(state: AiriUiState, messages: SessionMessage[
 function extractTextFromContent(content: string | MessageContentBlock[]): {
   text: string;
   thinking: string;
+  imageCount: number;
 } {
   if (typeof content === "string") {
-    return { text: content, thinking: "" };
+    return { text: content, thinking: "", imageCount: 0 };
   }
   const textParts: string[] = [];
   const thinkingParts: string[] = [];
+  let imageCount = 0;
   for (const block of content) {
     if (block.type === "text" && typeof block.text === "string") {
       textParts.push(block.text);
     } else if (block.type === "thinking" && typeof block.thinking === "string") {
       thinkingParts.push(block.thinking);
+    } else if (block.type === "image") {
+      imageCount += 1;
     }
   }
   return {
     text: textParts.join(""),
     thinking: thinkingParts.join(""),
+    imageCount,
   };
 }
 
@@ -241,15 +253,21 @@ function findToolItem(state: AiriUiState, toolCallId: string): ToolRunItem | und
 
 function reconcileCompletedMessage(state: AiriUiState, message: SessionMessage): void {
   if (message.role === "user") {
-    const { text } = extractTextFromContent(message.content);
+    const { text, imageCount } = extractTextFromContent(message.content);
     const last = state.entries[state.entries.length - 1];
-    if (last && last.role === "user" && last.text === text) {
+    if (
+      last &&
+      last.role === "user" &&
+      last.text === text &&
+      (last.imageCount ?? 0) === imageCount
+    ) {
       return;
     }
     state.entries.push({
       id: `usr_${Date.now()}_${state.entries.length}`,
       role: "user",
       text,
+      ...(imageCount > 0 ? { imageCount } : {}),
     });
     return;
   }
@@ -331,11 +349,12 @@ export function applySessionEvent(state: AiriUiState, event: AiriSessionEvent): 
     case "message_start": {
       const msg = event.message as SessionMessage | undefined;
       if (msg?.role === "user") {
-        const { text } = extractTextFromContent(msg.content);
+        const { text, imageCount } = extractTextFromContent(msg.content);
         state.entries.push({
           id: `usr_${Date.now()}_${state.entries.length}`,
           role: "user",
           text,
+          ...(imageCount > 0 ? { imageCount } : {}),
         });
       } else if (msg?.role === "assistant") {
         ensureStreamingAssistantEntry(state);
@@ -576,7 +595,13 @@ export function buildTranscriptMarkdown(state: AiriUiState): string {
 
   for (const entry of state.entries) {
     if (entry.role === "user") {
-      sections.push(`> **›** ${entry.text.replace(/\r?\n/g, "\n> ")}`);
+      const displayText =
+        entry.imageCount && entry.imageCount > 0
+          ? entry.text
+            ? `${formatImageBadge(entry.imageCount)} ${entry.text}`
+            : formatImageBadge(entry.imageCount)
+          : entry.text;
+      sections.push(`> **›** ${displayText.replace(/\r?\n/g, "\n> ")}`);
     } else if (entry.role === "assistant") {
       const parts: string[] = [];
       if (entry.thinking) {

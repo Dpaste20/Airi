@@ -43,6 +43,21 @@ export interface TextContentBlock {
   text: string;
 }
 
+export interface ImageContentBlock {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
+/** UI-level staged image attachment before submission to the session. */
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  data: string;
+  sizeBytes: number;
+}
+
 export interface ThinkingContentBlock {
   type: "thinking";
   thinking: string;
@@ -57,6 +72,7 @@ export interface ToolCallContentBlock {
 
 export type MessageContentBlock =
   | TextContentBlock
+  | ImageContentBlock
   | ThinkingContentBlock
   | ToolCallContentBlock
   | { type: string; [key: string]: unknown };

@@ -88,6 +88,7 @@ Options:
   --stt-url <url>        speech.cpp / STT server URL (default: http://127.0.0.1:8080)
   --stt-model <name>     Optional STT model name (omitted by default for speech.cpp)
   --stt-language <code>  STT language code (default: en)
+  -i, --image <path>     Attach an image file to the initial prompt (repeatable)
   -v, --version          Print version and exit
   -h, --help             Show this help message
 
@@ -96,6 +97,7 @@ Interactive keys:
   Alt+Enter              Queue follow-up message while streaming
   Escape                 Abort active run
   Tab / Shift+Tab        Switch focus between composer and transcript
+  Ctrl+V                 Paste image from clipboard
   Ctrl+R                 Start/stop microphone recording (Qwen3-ASR)
   Ctrl+N                 Start a new session
   Ctrl+C                 Exit ${PRODUCT_NAME}
@@ -105,6 +107,7 @@ Slash commands:
   /resume                Resume another session
   /name [name]           Set the session display name, or show the current name
   /session               Show current session information and statistics
+  /image <path|paste|clear>  Attach an image from file or clipboard, or clear attachments
   /tts [on|off|stop|voice <name>]  Control Qwen3-TTS voice output
   /compact               Compact conversation context
   /abort                 Abort the active run

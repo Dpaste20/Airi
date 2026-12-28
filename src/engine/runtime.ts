@@ -13,6 +13,7 @@ import { buildAiriSystemPrompt, formatAiriError } from "./branding.ts";
 import type {
   AiriSessionEvent,
   AiriSessionStats,
+  ImageContentBlock,
   SessionEventListener,
   SessionMessage,
 } from "./events.ts";
@@ -127,6 +128,17 @@ export class AiriRuntime {
     return String(this.currentSession?.thinkingLevel ?? "off");
   }
 
+  get supportsImages(): boolean {
+    const model = this.currentSession?.model;
+    return Boolean(
+      model &&
+        typeof model === "object" &&
+        "input" in model &&
+        Array.isArray(model.input) &&
+        model.input.includes("image"),
+    );
+  }
+
   /**
    * Register a stable UI listener that automatically survives session
    * replacement (newSession / switchSession).
@@ -223,25 +235,30 @@ export class AiriRuntime {
 
   /**
    * Submit user input:
-   * - When idle: runs session.prompt(text)
+   * - When idle: runs session.prompt(text, { images })
    * - When streaming: routes to steer() or followUp() based on queueMode
    */
-  async submit(text: string, queueMode: "steer" | "followUp" = "steer"): Promise<"prompted" | "queued" | "handled"> {
+  async submit(
+    text: string,
+    queueMode: "steer" | "followUp" = "steer",
+    images?: ImageContentBlock[],
+  ): Promise<"prompted" | "queued" | "handled"> {
     const trimmed = text.trim();
-    if (!trimmed) return "handled";
+    const attached = images && images.length > 0 ? images : undefined;
+    if (!trimmed && !attached) return "handled";
 
     const session = this.session;
     if (this.streaming) {
       const outcome =
         queueMode === "followUp"
-          ? await session.followUp(trimmed)
-          : await session.steer(trimmed);
+          ? await session.followUp(trimmed, attached)
+          : await session.steer(trimmed, attached);
       return outcome === "handled" ? "handled" : "queued";
     }
 
     this.streaming = true;
     try {
-      await session.prompt(trimmed);
+      await session.prompt(trimmed, attached ? { images: attached } : undefined);
       return "prompted";
     } catch (error) {
       this.streaming = false;

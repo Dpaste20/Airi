@@ -21,6 +21,11 @@ export const AIRI_SLASH_COMMANDS: readonly AiriSlashCommand[] = [
   },
   { name: "session", description: "Show current session information and statistics" },
   {
+    name: "image",
+    description: "Attach an image from file or clipboard, or clear attachments",
+    argumentHint: "<path|paste|clear>",
+  },
+  {
     name: "tts",
     description: "Toggle Qwen3-TTS voice output or set persona voice",
     argumentHint: "[on|off|stop|voice <name>]",
