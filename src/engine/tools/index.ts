@@ -1,6 +1,7 @@
 import { audioControlTool } from "./audioControl.ts";
 import { brightnessTool } from "./brightness.ts";
 import { clipboardTool } from "./clipboard.ts";
+import { cronTool } from "./cron.ts";
 import { dateTimeTool } from "./dateTime.ts";
 import { diagnoseSystemTool } from "./diagnoseSystem.ts";
 import { getBatteryTool } from "./getBattery.ts";
@@ -29,6 +30,7 @@ export const builtinAiriTools = [
   mediaControlTool,
   brightnessTool,
   notifyAndTimerTool,
+  cronTool,
   launchAppTool,
   clipboardTool,
   killProcessTool,
