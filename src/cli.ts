@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execSync } from "node:child_process";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   formatAiriError,
   formatCliHelp,
@@ -9,8 +9,9 @@ import {
 } from "./engine/branding.ts";
 import type { ImageAttachment } from "./engine/events.ts";
 import { loadImageFromFile } from "./engine/images.ts";
+import { resolveAiriPaths } from "./engine/paths.ts";
 import { AiriRuntime } from "./engine/runtime.ts";
-import { AiriSttClient } from "./engine/stt.ts";
+import { AiriSttClient, parseHotwords } from "./engine/stt.ts";
 import { AiriTtsClient } from "./engine/tts.ts";
 import { startAiriTui } from "./ui/app.ts";
 import { pickSessionInteractive, startBootSpinner } from "./ui/prompts.ts";
@@ -40,6 +41,8 @@ interface CliArgs {
   sttUrl?: string;
   sttModel?: string;
   sttLanguage?: string;
+  sttHotwords?: string;
+  sttHotwordsFile?: string;
   imagePaths: string[];
   prompt?: string;
 }
@@ -133,6 +136,18 @@ function parseCliArgs(argv: string[]): CliArgs {
         throw new Error("Missing language code after --stt-language");
       }
       result.sttLanguage = next;
+    } else if (arg === "--stt-hotwords") {
+      const next = argv[++i];
+      if (next === undefined) {
+        throw new Error("Missing comma-separated terms after --stt-hotwords");
+      }
+      result.sttHotwords = next;
+    } else if (arg === "--stt-hotwords-file") {
+      const next = argv[++i];
+      if (!next) {
+        throw new Error("Missing path after --stt-hotwords-file");
+      }
+      result.sttHotwordsFile = resolve(next);
     } else if (arg === "-i" || arg === "--image") {
       const next = argv[++i];
       if (!next) {
@@ -253,10 +268,17 @@ async function main(): Promise<void> {
     ...(args.ttsLanguage ? { language: args.ttsLanguage } : {}),
   });
 
+  const paths = resolveAiriPaths();
+  const envHotwordsFile = process.env.AIRI_STT_HOTWORDS_FILE?.trim();
+  const sttHotwordsFile =
+    args.sttHotwordsFile ?? (envHotwordsFile ? resolve(envHotwordsFile) : join(paths.agentDir, "hotwords.txt"));
+
   const stt = new AiriSttClient({
     ...(args.sttUrl ? { baseUrl: args.sttUrl } : {}),
     ...(args.sttModel ? { model: args.sttModel } : {}),
     ...(args.sttLanguage ? { language: args.sttLanguage } : {}),
+    ...(args.sttHotwords !== undefined ? { hotwords: parseHotwords(args.sttHotwords) } : {}),
+    hotwordsFile: sttHotwordsFile,
   });
 
   startAiriTui({

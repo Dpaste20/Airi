@@ -88,6 +88,8 @@ Options:
   --stt-url <url>        speech.cpp / STT server URL (default: http://127.0.0.1:8080)
   --stt-model <name>     Optional STT model name (omitted by default for speech.cpp)
   --stt-language <code>  STT language code (default: en)
+  --stt-hotwords <csv>   Comma-separated ASR hotwords (sent as prompt)
+  --stt-hotwords-file <path>  Path to ASR hotwords file (default: ~/.airi/agent/hotwords.txt)
   -i, --image <path>     Attach an image file to the initial prompt (repeatable)
   -v, --version          Print version and exit
   -h, --help             Show this help message
@@ -109,6 +111,7 @@ Slash commands:
   /session               Show current session information and statistics
   /image <path|paste|clear>  Attach an image from file or clipboard, or clear attachments
   /tts [on|off|stop|voice <name>]  Control Qwen3-TTS voice output
+  /stt [hotwords|add <term>|rm <term>|reload|clear]  Manage ASR hotwords
   /compact               Compact conversation context
   /abort                 Abort the active run
   /clear                 Clear screen buffer (keeps session history)
@@ -119,7 +122,7 @@ Configuration:
   Config directory:      ~/.airi/agent (override with AIRI_HOME)
   Sessions directory:    ~/.airi/agent/sessions/
   Qwen3-TTS:             AIRI_TTS_ENABLED, AIRI_TTS_URL, AIRI_TTS_MODEL, AIRI_TTS_VOICE
-  Qwen3-ASR:             AIRI_STT_URL, AIRI_STT_MODEL, AIRI_STT_LANGUAGE
+  Qwen3-ASR:             AIRI_STT_URL, AIRI_STT_MODEL, AIRI_STT_LANGUAGE, AIRI_STT_HOTWORDS, AIRI_STT_HOTWORDS_FILE
 `;
 }
 

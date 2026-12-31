@@ -1531,6 +1531,109 @@ export function startAiriTui(options: StartAiriTuiOptions): void {
         return true;
       }
 
+      case "stt": {
+        if (!stt) {
+          appendSystemNotice(state, "Speech-to-text client is not configured.", true);
+          redrawApp();
+          return true;
+        }
+        const sub = command.args.trim();
+        const lower = sub.toLowerCase();
+        const formatSttSummary = () => {
+          const words = stt.hotwords;
+          const fileNote = stt.hotwordsFile ? ` · file: ${stt.hotwordsFile}` : "";
+          const list = words.length > 0 ? words.join(", ") : "(none)";
+          return `STT hotwords (${words.length}): ${list} · ${stt.endpoint}${fileNote}`;
+        };
+
+        if (!sub || lower === "hotwords" || lower === "list") {
+          appendSystemNotice(state, formatSttSummary());
+          redrawApp();
+          return true;
+        }
+
+        if (lower.startsWith("add ")) {
+          const raw = sub.slice(4).trim();
+          if (!raw) {
+            appendSystemNotice(state, "Usage: /stt add <term>", true);
+            redrawApp();
+            return true;
+          }
+          void (async () => {
+            try {
+              const { added } = await stt.addHotwords(raw);
+              appendSystemNotice(
+                state,
+                added.length > 0
+                  ? `Added hotword${added.length === 1 ? "" : "s"}: ${added.join(", ")}. ${formatSttSummary()}`
+                  : `Hotword(s) already present. ${formatSttSummary()}`,
+              );
+            } catch (err) {
+              appendSystemNotice(state, formatAiriError(err), true);
+            }
+            redrawApp();
+          })();
+          return true;
+        }
+
+        if (lower.startsWith("rm ") || lower.startsWith("remove ") || lower.startsWith("del ")) {
+          const raw = sub.slice(sub.indexOf(" ") + 1).trim();
+          if (!raw) {
+            appendSystemNotice(state, "Usage: /stt rm <term>", true);
+            redrawApp();
+            return true;
+          }
+          void (async () => {
+            try {
+              const { removed } = await stt.removeHotwords(raw);
+              appendSystemNotice(
+                state,
+                removed.length > 0
+                  ? `Removed hotword${removed.length === 1 ? "" : "s"}: ${removed.join(", ")}. ${formatSttSummary()}`
+                  : `No matching hotword found. ${formatSttSummary()}`,
+              );
+            } catch (err) {
+              appendSystemNotice(state, formatAiriError(err), true);
+            }
+            redrawApp();
+          })();
+          return true;
+        }
+
+        if (lower === "reload") {
+          void (async () => {
+            try {
+              await stt.reloadHotwords();
+              appendSystemNotice(state, `Reloaded hotwords. ${formatSttSummary()}`);
+            } catch (err) {
+              appendSystemNotice(state, formatAiriError(err), true);
+            }
+            redrawApp();
+          })();
+          return true;
+        }
+
+        if (lower === "clear") {
+          void (async () => {
+            try {
+              await stt.clearHotwords();
+              appendSystemNotice(state, `Cleared all hotwords. ${formatSttSummary()}`);
+            } catch (err) {
+              appendSystemNotice(state, formatAiriError(err), true);
+            }
+            redrawApp();
+          })();
+          return true;
+        }
+
+        appendSystemNotice(
+          state,
+          `${formatSttSummary()}. Usage: /stt [hotwords|add <term>|rm <term>|reload|clear]`,
+        );
+        redrawApp();
+        return true;
+      }
+
       case "compact": {
         appendSystemNotice(state, "Compacting context...");
         redrawApp();

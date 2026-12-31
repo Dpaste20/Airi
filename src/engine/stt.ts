@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export type VoiceInputState = "idle" | "recording" | "transcribing";
 
@@ -12,6 +13,10 @@ export interface AiriSttOptions {
   model?: string;
   /** Spoken language code (default: en). */
   language?: string;
+  /** Optional extra hotwords merged with hotwordsFile (default: parsed from AIRI_STT_HOTWORDS). */
+  hotwords?: string[];
+  /** Optional path to a persisted hotwords file (default: AIRI_STT_HOTWORDS_FILE). Pass "" to disable file loading/saving. */
+  hotwordsFile?: string;
   /** Transcription request timeout in ms (default: 60000). */
   timeoutMs?: number;
 }
@@ -25,6 +30,41 @@ function normalizeBaseUrl(raw: string): string {
     .trim()
     .replace(/^['"]|['"]$/g, "")
     .replace(/\/+$/, "");
+}
+
+function dedupeHotwords(terms: Iterable<string>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of terms) {
+    const term = raw.trim();
+    if (!term) continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(term);
+  }
+  return result;
+}
+
+/**
+ * Parses comma- or newline-separated hotword entries, ignoring blank lines
+ * and `#` comment lines, and deduplicates case-insensitively.
+ */
+export function parseHotwords(raw: string): string[] {
+  const terms: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    for (const part of trimmed.split(",")) {
+      const term = part.trim();
+      if (term) terms.push(term);
+    }
+  }
+  return dedupeHotwords(terms);
+}
+
+function formatHotwordsFile(terms: string[]): string {
+  return terms.length > 0 ? `${terms.join("\n")}\n` : "";
 }
 
 function recorderCandidates(outputPath: string): Array<[string, string[]]> {
@@ -58,9 +98,12 @@ export class AiriSttClient {
   readonly baseUrl: string;
   readonly model?: string;
   readonly language: string;
+  readonly hotwordsFile?: string;
   readonly timeoutMs: number;
 
   state: VoiceInputState = "idle";
+  private fileHotwords: string[] = [];
+  private extraHotwords: string[] = [];
   private recorder: ChildProcess | null = null;
   private tempDir: string | null = null;
   private wavPath: string | null = null;
@@ -80,11 +123,140 @@ export class AiriSttClient {
     this.language =
       (options.language ?? process.env.AIRI_STT_LANGUAGE ?? DEFAULT_STT_LANGUAGE).trim() ||
       DEFAULT_STT_LANGUAGE;
+    const rawHotwordsFile =
+      options.hotwordsFile !== undefined
+        ? options.hotwordsFile.trim()
+        : (process.env.AIRI_STT_HOTWORDS_FILE ?? "").trim();
+    this.hotwordsFile = rawHotwordsFile ? resolve(rawHotwordsFile) : undefined;
+    this.extraHotwords =
+      options.hotwords !== undefined
+        ? dedupeHotwords(options.hotwords)
+        : parseHotwords(process.env.AIRI_STT_HOTWORDS ?? "");
+    if (this.hotwordsFile) {
+      this.fileHotwords = this.readHotwordsFileSync(this.hotwordsFile);
+    }
     this.timeoutMs = Math.max(5000, options.timeoutMs ?? 60000);
   }
 
   get endpoint(): string {
     return `${this.baseUrl}/v1/audio/transcriptions`;
+  }
+
+  get hotwords(): string[] {
+    return dedupeHotwords([...this.fileHotwords, ...this.extraHotwords]);
+  }
+
+  get prompt(): string {
+    return this.hotwords.join(", ");
+  }
+
+  /**
+   * Reloads persisted hotwords from `hotwordsFile` (missing file clears file-backed terms).
+   */
+  async reloadHotwords(): Promise<string[]> {
+    if (!this.hotwordsFile) return this.hotwords;
+    try {
+      const contents = await readFile(this.hotwordsFile, "utf8");
+      this.fileHotwords = parseHotwords(contents);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        this.fileHotwords = [];
+      } else {
+        throw err;
+      }
+    }
+    return this.hotwords;
+  }
+
+  /**
+   * Adds one or more hotword terms (comma/newline-separated) and persists to `hotwordsFile` when configured.
+   */
+  async addHotwords(raw: string): Promise<{ added: string[]; hotwords: string[] }> {
+    const incoming = parseHotwords(raw);
+    const existingKeys = new Set(this.hotwords.map((term) => term.toLowerCase()));
+    const added: string[] = [];
+    for (const term of incoming) {
+      const key = term.toLowerCase();
+      if (existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      this.fileHotwords.push(term);
+      added.push(term);
+    }
+    if (added.length > 0 && this.hotwordsFile) {
+      await this.saveHotwordsFile();
+    }
+    return { added, hotwords: this.hotwords };
+  }
+
+  /**
+   * Removes matching hotword terms (case-insensitive) and persists `hotwordsFile` when modified.
+   */
+  async removeHotwords(raw: string): Promise<{ removed: string[]; hotwords: string[] }> {
+    const targets = new Set(parseHotwords(raw).map((term) => term.toLowerCase()));
+    if (targets.size === 0) return { removed: [], hotwords: this.hotwords };
+
+    const removedKeys = new Set<string>();
+    const removed: string[] = [];
+
+    const nextFile: string[] = [];
+    for (const term of this.fileHotwords) {
+      const key = term.toLowerCase();
+      if (targets.has(key)) {
+        if (!removedKeys.has(key)) {
+          removedKeys.add(key);
+          removed.push(term);
+        }
+      } else {
+        nextFile.push(term);
+      }
+    }
+
+    const fileChanged = nextFile.length !== this.fileHotwords.length;
+    this.fileHotwords = nextFile;
+
+    const nextExtra: string[] = [];
+    for (const term of this.extraHotwords) {
+      const key = term.toLowerCase();
+      if (targets.has(key)) {
+        if (!removedKeys.has(key)) {
+          removedKeys.add(key);
+          removed.push(term);
+        }
+      } else {
+        nextExtra.push(term);
+      }
+    }
+    this.extraHotwords = nextExtra;
+
+    if (fileChanged && this.hotwordsFile) {
+      await this.saveHotwordsFile();
+    }
+    return { removed, hotwords: this.hotwords };
+  }
+
+  /**
+   * Clears all active hotwords and updates `hotwordsFile` when configured.
+   */
+  async clearHotwords(): Promise<void> {
+    this.fileHotwords = [];
+    this.extraHotwords = [];
+    if (this.hotwordsFile) {
+      await this.saveHotwordsFile();
+    }
+  }
+
+  private readHotwordsFileSync(filePath: string): string[] {
+    try {
+      return parseHotwords(readFileSync(filePath, "utf8"));
+    } catch {
+      return [];
+    }
+  }
+
+  private async saveHotwordsFile(): Promise<void> {
+    if (!this.hotwordsFile) return;
+    await mkdir(dirname(this.hotwordsFile), { recursive: true });
+    await writeFile(this.hotwordsFile, formatHotwordsFile(this.fileHotwords), "utf8");
   }
 
   /**
@@ -210,46 +382,62 @@ export class AiriSttClient {
       }
 
       const audioBytes = await readFile(wavPath);
-      const form = new FormData();
-      form.append("file", new Blob([audioBytes], { type: "audio/wav" }), "recording.wav");
-      form.append("language", this.language);
-      if (this.model) {
-        form.append("model", this.model);
-      }
-
-      const controller = new AbortController();
-      this.activeAbort = controller;
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-
-      try {
-        const response = await fetch(this.endpoint, {
-          method: "POST",
-          body: form,
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          const errText = await response.text().catch(() => "");
-          throw new Error(
-            `Qwen3-ASR HTTP ${response.status}${errText ? `: ${errText.slice(0, 160)}` : ""}`,
-          );
-        }
-
-        const contentType = response.headers.get("content-type") ?? "";
-        if (contentType.includes("application/json")) {
-          const data = (await response.json()) as { text?: string };
-          return (data.text ?? "").trim();
-        }
-        return (await response.text()).trim();
-      } finally {
-        clearTimeout(timer);
-        if (this.activeAbort === controller) {
-          this.activeAbort = null;
-        }
-      }
+      return await this.transcribeWav(audioBytes);
     } finally {
       await this.cleanupTemp();
       this.state = "idle";
+    }
+  }
+
+  /**
+   * Sends WAV bytes to POST /v1/audio/transcriptions, attaching the current
+   * hotwords as the `prompt` form field when configured.
+   */
+  async transcribeWav(audioBytes: Uint8Array): Promise<string> {
+    if (this.hotwordsFile) {
+      await this.reloadHotwords().catch(() => {});
+    }
+
+    const form = new FormData();
+    form.append("file", new Blob([audioBytes as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "recording.wav");
+    form.append("language", this.language);
+    if (this.model) {
+      form.append("model", this.model);
+    }
+    const prompt = this.prompt;
+    if (prompt) {
+      form.append("prompt", prompt);
+    }
+
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const response = await fetch(this.endpoint, {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errText = await response.text().catch(() => "");
+        throw new Error(
+          `Qwen3-ASR HTTP ${response.status}${errText ? `: ${errText.slice(0, 160)}` : ""}`,
+        );
+      }
+
+      const contentType = response.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        const data = (await response.json()) as { text?: string };
+        return (data.text ?? "").trim();
+      }
+      return (await response.text()).trim();
+    } finally {
+      clearTimeout(timer);
+      if (this.activeAbort === controller) {
+        this.activeAbort = null;
+      }
     }
   }
 
