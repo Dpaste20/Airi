@@ -27,7 +27,7 @@ export const AIRI_SLASH_COMMANDS: readonly AiriSlashCommand[] = [
   },
   {
     name: "tts",
-    description: "Toggle Qwen3-TTS voice output or set persona voice",
+    description: "Toggle voice output or set persona voice",
     argumentHint: "[on|off|stop|voice <name>]",
   },
   {
